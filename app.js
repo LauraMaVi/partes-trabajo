@@ -99,7 +99,15 @@ $("login-form").addEventListener("submit", async (e) => {
   const email = usuario.includes("@") ? usuario : `${usuario}@${C.DOMINIO_USUARIOS}`;
   const { data, error } = await sb.auth.signInWithPassword({ email, password: pass });
   $("l-btn").disabled = false;
-  if (error) { $("login-err").textContent = "Usuario o contraseña incorrectos."; return; }
+  if (error) {
+    const m = String(error.message || error.code || "");
+    $("login-err").textContent = /invalid (email|password|credentials)|incorrect|not found|wrong/i.test(m) || !m
+      ? "Usuario o contraseña incorrectos."
+      : /origin|domain|cors|trusted/i.test(m)
+        ? `Esta dirección (${location.origin}) no está autorizada para iniciar sesión. Avisa a administración. [${m}]`
+        : `No se ha podido entrar: ${m}`;
+    return;
+  }
   $("l-pass").value = "";
   arrancar(data.session);
 });
