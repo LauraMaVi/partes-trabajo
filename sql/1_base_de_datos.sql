@@ -139,3 +139,56 @@ create policy "borrar tareas" on public.tareas
     public.mi_rol() in ('admin','farmacia')
     or (public.mi_rol() = 'repartidor' and repartidor = public.mi_nombre())
   );
+
+-- =====================================================================
+-- ADJUNTOS: archivos de los artículos de cada sitio de descarga de un viaje
+-- (se guardan en la base de datos en base64; máx. 5 MB por archivo)
+-- =====================================================================
+create table if not exists public.adjuntos (
+  id          uuid primary key default gen_random_uuid(),
+  viaje_id    uuid not null references public.viajes(id) on delete cascade,
+  destino     int  not null default 0,          -- posición del sitio de descarga en el viaje (0, 1, 2…)
+  nombre      text not null,
+  tipo        text not null default 'application/octet-stream',
+  tamano      int  not null default 0,          -- bytes del archivo original
+  datos       text not null,                    -- contenido en base64
+  subido_por  text not null default '',
+  creado      timestamptz not null default now(),
+  constraint adjuntos_tamano check (length(datos) <= 7000000)
+);
+create index if not exists adjuntos_viaje_idx on public.adjuntos (viaje_id);
+
+grant select, insert, update, delete on public.adjuntos to authenticated;
+do $$ begin
+  revoke all on public.adjuntos from anonymous;
+exception when undefined_object then null; end $$;
+alter table public.adjuntos enable row level security;
+
+drop policy if exists "leer adjuntos"   on public.adjuntos;
+drop policy if exists "crear adjuntos"  on public.adjuntos;
+drop policy if exists "editar adjuntos" on public.adjuntos;
+drop policy if exists "borrar adjuntos" on public.adjuntos;
+
+create policy "leer adjuntos" on public.adjuntos
+  for select to authenticated using (public.mi_rol() is not null);
+
+-- Farmacia/Javi/admin adjuntan a cualquier viaje; un repartidor solo a los suyos
+create policy "crear adjuntos" on public.adjuntos
+  for insert to authenticated with check (
+    public.mi_rol() in ('admin','farmacia')
+    or (public.mi_rol() = 'repartidor'
+        and subido_por = public.mi_nombre()
+        and exists (select 1 from public.viajes v where v.id = viaje_id and v.repartidor = public.mi_nombre()))
+  );
+
+-- Solo se cambia la posición (al editar el viaje): farmacia/Javi/admin
+create policy "editar adjuntos" on public.adjuntos
+  for update to authenticated
+  using (public.mi_rol() in ('admin','farmacia'))
+  with check (public.mi_rol() in ('admin','farmacia'));
+
+create policy "borrar adjuntos" on public.adjuntos
+  for delete to authenticated using (
+    public.mi_rol() in ('admin','farmacia')
+    or (public.mi_rol() = 'repartidor' and subido_por = public.mi_nombre())
+  );

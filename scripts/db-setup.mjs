@@ -13,8 +13,11 @@ try {
   if (!data_api) throw new Error("No existe auth.user_id(): la Data API no está activada en esta rama (revisa neon.ts y ejecuta neon deploy).");
   if (!auth) throw new Error('No existe neon_auth."user": Neon Auth no está activado en esta rama (revisa neon.ts y ejecuta neon deploy).');
   await client.query(readFileSync("sql/1_base_de_datos.sql", "utf8"));
-  const t = await client.query(`select relname, relrowsecurity from pg_class where relname in ('perfiles','viajes','tareas') and relnamespace='public'::regnamespace order by 1`);
+  // Avisar a la Data API de que hay cambios (puede que Neon no lo atienda: entonces usa "neon data-api refresh-schema")
+  try { await client.query(`notify pgrst, 'reload schema'`); } catch {}
+  const t = await client.query(`select relname, relrowsecurity from pg_class where relname in ('perfiles','viajes','tareas','adjuntos') and relnamespace='public'::regnamespace and relkind='r' order by 1`);
   console.log("Base de datos lista:"); t.rows.forEach(r => console.log(`  ${r.relname}  RLS=${r.relrowsecurity}`));
+  console.log('\nSi has añadido tablas nuevas, ejecuta también:  neon data-api refresh-schema');
 } catch (e) {
   console.error("ERROR:", e.message); process.exitCode = 1;
 } finally { await client.end(); }

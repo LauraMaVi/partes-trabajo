@@ -16,7 +16,7 @@ const ls = { get(k){ try { return localStorage.getItem(k); } catch { return null
 
 let perfil = null, role = null, canWrite = false, miRep = null, REPS = [];
 let perfilReal = null, vistaComo = false, PERFILES = [];
-const S = { parteV: [], parteT: [], miV: [], miT: [] };
+const S = { parteV: [], parteT: [], miV: [], miT: [], adj: {} };
 
 function status(msg, ms = 2500) {
   const el = $("status"); el.textContent = msg; el.style.display = "block";
@@ -36,9 +36,9 @@ function bloqueoVista() {
   status(`Estás viendo la app como ${perfil.nombre}: los cambios están desactivados.`, 3500);
   return true;
 }
-async function guardar(op) {
+async function guardar(op, columnas = "*") {
   if (bloqueoVista()) throw new Error("vista");
-  const { data, error } = await op.select();
+  const { data, error } = await op.select(columnas);
   if (error) { status("No se ha podido guardar. Revisa la conexión.", 4000); throw error; }
   if (!data || !data.length) { status("No tienes permiso para este cambio.", 4000); throw new Error("sin permiso"); }
   programarRefresco(0);
@@ -61,6 +61,9 @@ async function refrescar() {
   const f = $("mi-fecha").value || hoy();
   if (verMi) tareas.push(leer("viajes", f, f, miRep), leer("tareas", f, f, miRep));
   const r = await Promise.all(tareas);
+  const ids = [...new Set([...(r[0] || []), ...(r[2] || [])].map(v => v.id))];
+  const adj = await leerAdjuntos(ids);
+  if (adj) S.adj = adj;
   if (r[0]) { S.parteV = r[0]; updateLugares(r[0]); }
   if (r[1]) S.parteT = r[1];
   renderParte();
@@ -69,6 +72,89 @@ async function refrescar() {
     if (r[3]) S.miT = r[3];
     renderMiViajes(); renderMiTareas();
   }
+}
+
+// ---------- ADJUNTOS ----------
+const MAX_ADJ = 5 * 1024 * 1024;           // 5 MB por archivo
+const COLS_ADJ = "id,viaje_id,destino,nombre,tipo,tamano,subido_por";
+const fmtTam = (b) => b >= 1048576 ? (b / 1048576).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
+const iconoAdj = (t) => /^image\//.test(t) ? "🖼️" : /pdf/.test(t) ? "📄" : /sheet|excel|csv/.test(t) ? "📊" : /word|document/.test(t) ? "📝" : "📎";
+
+// Metadatos (sin el contenido) de los adjuntos de una lista de viajes: { viaje_id: [..] }
+async function leerAdjuntos(ids) {
+  const out = {};
+  for (let i = 0; i < ids.length; i += 80) {
+    const { data, error } = await sb.from("adjuntos").select(COLS_ADJ).in("viaje_id", ids.slice(i, i + 80));
+    if (error) return null;
+    for (const a of data || []) (out[a.viaje_id] ||= []).push(a);
+  }
+  for (const k in out) out[k].sort((a, b) => a.destino - b.destino || a.nombre.localeCompare(b.nombre));
+  return out;
+}
+function chipsAdjuntos(viajeId, destino) {
+  const lista = (S.adj[viajeId] || []).filter(a => a.destino === destino);
+  if (!lista.length) return "";
+  return `<div class="adj-list">${lista.map(a => `<button class="adj" data-adj="${esc(a.id)}" title="Abrir ${esc(a.nombre)}">${iconoAdj(a.tipo)} <span>${esc(a.nombre)}</span> <small>${fmtTam(a.tamano)}</small></button>`).join("")}</div>`;
+}
+// Abrir / descargar un adjunto
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-adj]"); if (!b) return;
+  e.preventDefault();
+  if (b.dataset.cargando) return;
+  b.dataset.cargando = "1"; const txt = b.innerHTML; b.innerHTML = "⏳ Descargando…";
+  try {
+    const { data, error } = await sb.from("adjuntos").select("nombre,tipo,datos").eq("id", b.dataset.adj);
+    if (error || !data?.length) throw new Error("no");
+    const a = data[0], bin = atob(a.datos), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: a.tipo || "application/octet-stream" }));
+    const link = document.createElement("a"); link.href = url; link.download = a.nombre; link.target = "_blank"; link.rel = "noopener";
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch { status("No se ha podido abrir el archivo.", 3500); }
+  finally { b.innerHTML = txt; delete b.dataset.cargando; }
+});
+// Prepara un archivo para subir: reduce fotos grandes y lo pasa a base64
+async function prepararArchivo(file) {
+  let blob = file, nombre = file.name || "archivo", tipo = file.type || "application/octet-stream";
+  if (/^image\/(jpeg|png|webp)$/.test(tipo) && file.size > 1.5 * 1048576) {
+    try {
+      const img = await createImageBitmap(file);
+      const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      const red = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
+      if (red && red.size < file.size) { blob = red; tipo = "image/jpeg"; nombre = nombre.replace(/\.[^.]+$/, "") + ".jpg"; }
+    } catch {}
+  }
+  if (blob.size > MAX_ADJ) throw new Error(`"${nombre}" ocupa ${fmtTam(blob.size)}; el máximo es 5 MB.`);
+  const datos = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1] || ""); fr.onerror = rej; fr.readAsDataURL(blob); });
+  return { nombre, tipo, tamano: blob.size, datos };
+}
+// Guarda los cambios de adjuntos de un viaje tras guardarlo.
+// filas: [{orig, nuevos:[preparados], borrar:[ids]}] en el orden final de los sitios de descarga.
+async function sincronizarAdjuntos(viajeId, filas, existentes) {
+  const total = filas.reduce((n, f) => n + f.nuevos.length, 0);
+  let hechos = 0, fallos = 0;
+  // borrar los marcados y los de sitios que se han quitado
+  const origVivos = new Set(filas.map(f => f.orig).filter(x => x != null));
+  const aBorrar = new Set(filas.flatMap(f => f.borrar));
+  for (const a of existentes) if (!origVivos.has(a.destino)) aBorrar.add(a.id);
+  for (const id of aBorrar) { try { await borrar("adjuntos", id); } catch { fallos++; } }
+  // recolocar los que han cambiado de posición
+  for (const a of existentes) {
+    if (aBorrar.has(a.id)) continue;
+    const nuevo = filas.findIndex(f => f.orig === a.destino);
+    if (nuevo !== a.destino) { try { await guardar(sb.from("adjuntos").update({ destino: nuevo }).eq("id", a.id), "id"); } catch { fallos++; } }
+  }
+  // subir los nuevos
+  for (let i = 0; i < filas.length; i++) for (const f of filas[i].nuevos) {
+    status(`Subiendo archivo ${++hechos} de ${total}…`, 0);
+    try { await guardar(sb.from("adjuntos").insert({ ...f, viaje_id: viajeId, destino: i, subido_por: perfil.nombre }), "id"); }
+    catch { fallos++; }
+  }
+  if (fallos) status(`${fallos} archivo${fallos === 1 ? "" : "s"} no se ha${fallos === 1 ? "" : "n"} podido guardar.`, 5000);
+  return fallos;
 }
 
 // No repintar mientras alguien escribe en un campo de texto
@@ -141,8 +227,9 @@ function showTab(id) {
 }
 
 // ---------- FORMULARIO DE VIAJE ----------
-function viajeForm(container, { conRepartidor, conFecha, inicial, titulo, textoBoton, onSave, onCancel }) {
+function viajeForm(container, { conRepartidor, conFecha, conAdjuntos, inicial, titulo, textoBoton, onSave, onCancel }) {
   const v = inicial || {};
+  const existentes = conAdjuntos && v.id ? (S.adj[v.id] || []) : [];
   let origenSel = "", origenTxt = "";
   if (v.origen) {
     if (ORIGENES.includes(v.origen)) origenSel = v.origen;
@@ -168,16 +255,39 @@ function viajeForm(container, { conRepartidor, conFecha, inicial, titulo, textoB
     <div style="margin-top:12px"><label>Notas (opcional)</label><textarea class="vf-notas" placeholder="Instrucciones, urgencias…">${esc(v.notas || "")}</textarea></div>
     <div style="margin-top:12px;display:flex;gap:8px"><button class="btn vf-save">${esc(textoBoton || "Guardar")}</button>${onCancel ? `<button class="btn ghost vf-cancel">Cancelar</button>` : ""}</div>`;
   const rows = container.querySelector(".dest-rows");
-  const addRow = (d = {}) => {
+  const addRow = (d = {}, orig = null) => {
     const r = document.createElement("div"); r.className = "drow";
     r.innerHTML = `<input type="text" class="d-lugar" list="dl-lugares" placeholder="Sitio (granja, fábrica…)" value="${esc(d.lugar || "")}">
       <textarea class="d-arts" rows="1" placeholder="Artículos a descargar">${esc(d.articulos || "")}</textarea>
-      <button class="btn ghost small d-del" title="Quitar">✕</button>`;
+      <button class="btn ghost small d-del" title="Quitar">✕</button>
+      ${conAdjuntos ? `<div class="d-files"><label class="btn ghost small d-adj-btn">📎 Adjuntar archivo<input type="file" multiple class="d-file" hidden></label><span class="d-chips"></span></div>` : ""}`;
     r._hora = d.hora_descarga || "";
+    r._orig = orig; r._nuevos = []; r._borrar = new Set();
     r.querySelector(".d-del").onclick = (e) => { e.preventDefault(); r.remove(); };
+    if (conAdjuntos) {
+      const pintar = () => {
+        const ex = existentes.filter(a => a.destino === r._orig && !r._borrar.has(a.id));
+        r.querySelector(".d-chips").innerHTML =
+          ex.map(a => `<span class="adj-edit">${iconoAdj(a.tipo)} ${esc(a.nombre)} <small>${fmtTam(a.tamano)}</small><button title="Quitar" data-quitar-ex="${esc(a.id)}">✕</button></span>`).join("") +
+          r._nuevos.map((f, i) => `<span class="adj-edit nuevo">${iconoAdj(f.tipo)} ${esc(f.nombre)} <small>${fmtTam(f.tamano)}</small><button title="Quitar" data-quitar-nuevo="${i}">✕</button></span>`).join("");
+      };
+      r.querySelector(".d-chips").onclick = (e) => {
+        const a = e.target.closest("[data-quitar-ex]"), n = e.target.closest("[data-quitar-nuevo]");
+        if (a) { e.preventDefault(); r._borrar.add(a.dataset.quitarEx); pintar(); }
+        if (n) { e.preventDefault(); r._nuevos.splice(+n.dataset.quitarNuevo, 1); pintar(); }
+      };
+      r.querySelector(".d-file").onchange = async (e) => {
+        const files = [...e.target.files]; e.target.value = "";
+        for (const f of files) {
+          try { r._nuevos.push(await prepararArchivo(f)); } catch (err) { status(err.message || "No se ha podido leer el archivo.", 5000); }
+        }
+        pintar();
+      };
+      pintar();
+    }
     rows.appendChild(r);
   };
-  (v.destinos && v.destinos.length ? v.destinos : [{}]).forEach(addRow);
+  (v.destinos && v.destinos.length ? v.destinos : [{}]).forEach((d, i) => addRow(d, v.destinos && v.destinos.length ? i : null));
   container.querySelector(".vf-add").onclick = (e) => { e.preventDefault(); addRow(); };
   const selO = container.querySelector(".vf-origen");
   selO.onchange = () => { container.querySelector(".vf-origen-txt-wrap").style.display = selO.value.startsWith("__") ? "block" : "none"; };
@@ -187,11 +297,13 @@ function viajeForm(container, { conRepartidor, conFecha, inicial, titulo, textoB
     let origen = selO.value; const txt = container.querySelector(".vf-origen-txt").value.trim();
     if (origen === "__granja") origen = txt ? "Granja " + txt : "";
     else if (origen === "__otro") origen = txt;
-    const destinos = [...rows.querySelectorAll(".drow")].map(r => ({
+    const filasDom = [...rows.querySelectorAll(".drow")].filter(r => r.querySelector(".d-lugar").value.trim() || r.querySelector(".d-arts").value.trim() || (r._nuevos && r._nuevos.length));
+    const destinos = filasDom.map(r => ({
       lugar: r.querySelector(".d-lugar").value.trim(),
       articulos: r.querySelector(".d-arts").value.trim(),
       hora_descarga: r._hora || ""
-    })).filter(d => d.lugar || d.articulos);
+    }));
+    const adjuntos = { existentes, filas: filasDom.map(r => ({ orig: r._orig, nuevos: r._nuevos || [], borrar: [...(r._borrar || [])] })) };
     if (!origen) return status("Indica de dónde sale el viaje.");
     if (!destinos.length) return status("Añade al menos un sitio de descarga.");
     if (destinos.some(d => !d.lugar)) return status("Falta el sitio en algún destino.");
@@ -199,7 +311,7 @@ function viajeForm(container, { conRepartidor, conFecha, inicial, titulo, textoB
     if (conFecha) data.fecha = container.querySelector(".vf-fecha").value || hoy();
     if (conRepartidor) data.repartidor = container.querySelector(".vf-rep").value;
     const btn = container.querySelector(".vf-save"); btn.disabled = true;
-    try { await onSave(data); } catch {} finally { btn.disabled = false; }
+    try { await onSave(data, adjuntos); } catch {} finally { btn.disabled = false; }
   };
 }
 
@@ -209,19 +321,22 @@ function renderNuevo(v) {
   editando = v || null;
   if (!REPS.length) { $("nuevo-card").innerHTML = `<div class="empty">No hay repartidores dados de alta.</div>`; return; }
   viajeForm($("nuevo-card"), {
-    conRepartidor: true, conFecha: true, inicial: v,
+    conRepartidor: true, conFecha: true, conAdjuntos: true, inicial: v,
     titulo: v ? "Editar viaje" : "Asignar un viaje",
     textoBoton: v ? "Guardar cambios" : "Enviar al repartidor",
     onCancel: v ? () => { renderNuevo(); showTab("v-parte"); } : null,
-    onSave: async (data) => {
+    onSave: async (data, adj) => {
+      const hayCambiosAdj = adj.filas.some(f => f.nuevos.length || f.borrar.length) || adj.existentes.length;
       if (editando) {
-        await guardar(sb.from("viajes").update(data).eq("id", editando.id));
-        status("Viaje actualizado.");
-        renderNuevo(); showTab("v-parte");
+        await guardar(sb.from("viajes").update(data).eq("id", editando.id), "id");
+        const fallos = hayCambiosAdj ? await sincronizarAdjuntos(editando.id, adj.filas, adj.existentes) : 0;
+        if (!fallos) status("Viaje actualizado.");
+        programarRefresco(0); renderNuevo(); showTab("v-parte");
       } else {
-        await guardar(sb.from("viajes").insert({ ...data, hora_carga: "", asignado_por: perfil.nombre }));
-        status(`Viaje enviado a ${data.repartidor}.`);
-        renderNuevo();
+        const nuevo = await guardar(sb.from("viajes").insert({ ...data, hora_carga: "", asignado_por: perfil.nombre }), "id");
+        const fallos = hayCambiosAdj ? await sincronizarAdjuntos(nuevo.id, adj.filas, []) : 0;
+        if (!fallos) status(`Viaje enviado a ${data.repartidor}.`);
+        programarRefresco(0); renderNuevo();
       }
     }
   });
@@ -269,7 +384,7 @@ function renderParte() {
             ${v.map(x => { const [et, cl] = estado(x); const ds = x.destinos?.length ? x.destinos : [{}];
               return ds.map((d, i) => `<tr>
                 ${i === 0 ? `<td rowspan="${ds.length}"><b>${esc(x.origen)}</b>${x.asignado_por === x.repartidor ? `<div class="muted">Añadido por ${esc(x.repartidor)}</div>` : `<div class="muted">Asignado por ${esc(x.asignado_por)}</div>`}${x.notas ? `<div class="muted">📝 ${esc(x.notas)}</div>` : ""}</td><td rowspan="${ds.length}">${esc(x.hora_carga || "—")}</td>` : ""}
-                <td>${esc(d.lugar || "—")}</td><td style="white-space:pre-wrap">${esc(d.articulos || "")}</td><td>${esc(d.hora_descarga || "—")}</td>
+                <td>${esc(d.lugar || "—")}</td><td><div style="white-space:pre-wrap">${esc(d.articulos || "")}</div>${chipsAdjuntos(x.id, i)}</td><td>${esc(d.hora_descarga || "—")}</td>
                 ${i === 0 ? `<td rowspan="${ds.length}"><span class="badge ${cl}">${et}</span></td>${puedeEditar ? `<td rowspan="${ds.length}" style="white-space:nowrap"><button class="btn ghost small" data-edit="${esc(x.id)}">Editar</button><button class="btn ghost small" data-del="${esc(x.id)}" style="color:var(--danger)">Borrar</button></td>` : ""}` : ""}
               </tr>`).join(""); }).join("")}
           </table></div>` : ""}
@@ -342,7 +457,7 @@ function renderMiViajes() {
         <div class="row" style="margin-bottom:6px"><div style="flex:0 1 260px"><label>Hora de carga</label>
           <div class="timefield"><input type="time" data-act="carga" value="${esc(v.hora_carga || "")}"><button class="btn sec small" data-act="carga-now">Ahora</button></div></div></div>
         ${(v.destinos || []).map((d, i) => `
-          <div class="dest"><div><div class="what">${i + 1}. ${esc(d.lugar)}</div>${d.articulos ? `<div class="arts">${esc(d.articulos)}</div>` : ""}</div>
+          <div class="dest"><div><div class="what">${i + 1}. ${esc(d.lugar)}</div>${d.articulos ? `<div class="arts">${esc(d.articulos)}</div>` : ""}${chipsAdjuntos(v.id, i)}</div>
             <div><label>Hora descarga</label><div class="timefield"><input type="time" data-act="desc" data-i="${i}" value="${esc(d.hora_descarga || "")}"><button class="btn sec small" data-act="desc-now" data-i="${i}">Ahora</button></div></div></div>`).join("")}
         <div style="margin-top:8px"><button class="btn ghost small" data-act="show-add">+ Añadir otro sitio de descarga</button>
           ${propio ? `<button class="btn ghost small" data-act="del" style="color:var(--danger)">Borrar viaje</button>` : ""}</div>

@@ -66,7 +66,13 @@ try {
     [String(farm.id), `e2e-farmacia-${RUN}`, String(rep.id), `e2e-rep-${RUN}`, REP]);
 
   console.log("3. Data API (NEON_DATA_API_URL) + permisos RLS");
-  const p = await api(rep.jwt, "GET", `perfiles?select=usuario,rol&id=eq.${encodeURIComponent(rep.id)}`);
+  // La primera lectura justo tras crear el perfil puede llegar con retraso: se reintenta hasta 10 s
+  let p;
+  for (let i = 0; i < 10; i++) {
+    p = await api(rep.jwt, "GET", `perfiles?select=usuario,rol&id=eq.${encodeURIComponent(rep.id)}`);
+    if (p.data?.[0]) { if (i) console.log(`    (ha tardado ${i} s en aparecer)`); break; }
+    await new Promise(r => setTimeout(r, 1000));
+  }
   check(p.status === 200 && p.data?.[0]?.rol === "repartidor", "el repartidor lee su perfil (como hace la app al entrar)", p.text.slice(0, 200));
   const pi = await api(intruso.jwt, "GET", "perfiles?select=usuario");
   check(pi.status === 200 && Array.isArray(pi.data) && pi.data.length === 0, "usuario sin rol no ve ningún perfil", pi.text.slice(0, 200));
@@ -96,6 +102,23 @@ try {
 
   const lee = await api(farm.jwt, "GET", `viajes?select=hora_carga&id=eq.${viaje?.id}`);
   check(lee.data?.[0]?.hora_carga === "08:15", "farmacia ve la hora de carga que puso el repartidor");
+
+  console.log("4. Archivos adjuntos (tabla adjuntos)");
+  const pequeno = Buffer.from("%PDF-1.4 prueba de adjunto").toString("base64");
+  const a1 = await api(farm.jwt, "POST", "adjuntos?select=id", { viaje_id: viaje?.id, destino: 0, nombre: "albaran.pdf", tipo: "application/pdf", tamano: 26, datos: pequeno, subido_por: "E2E Farmacia" });
+  check(a1.status === 201 && a1.data?.[0]?.id, "farmacia adjunta un archivo al viaje", a1.text.slice(0, 200) + (a1.status === 404 ? " -> ejecuta: neon data-api refresh-schema" : ""));
+  const grandeBytes = 2_600_000;
+  const grande = Buffer.alloc(grandeBytes, 7).toString("base64");
+  const a2 = await api(farm.jwt, "POST", "adjuntos?select=id", { viaje_id: viaje?.id, destino: 0, nombre: "foto.jpg", tipo: "image/jpeg", tamano: grandeBytes, datos: grande, subido_por: "E2E Farmacia" });
+  check(a2.status === 201, `se puede subir un archivo de ${(grandeBytes / 1048576).toFixed(1)} MB`, `HTTP ${a2.status} ${a2.text.slice(0, 200)}`);
+  const lista = await api(rep.jwt, "GET", `adjuntos?select=id,nombre,tamano&viaje_id=eq.${viaje?.id}`);
+  check(lista.status === 200 && lista.data?.length === (a2.status === 201 ? 2 : 1), "el repartidor ve los archivos de su viaje", lista.text.slice(0, 200));
+  const baja = await api(rep.jwt, "GET", `adjuntos?select=datos&id=eq.${a1.data?.[0]?.id}`);
+  check(baja.data?.[0]?.datos === pequeno, "el repartidor descarga el archivo intacto");
+  const borraRep = await api(rep.jwt, "DELETE", `adjuntos?id=eq.${a1.data?.[0]?.id}`);
+  check(Array.isArray(borraRep.data) && borraRep.data.length === 0, "el repartidor NO puede borrar un archivo de farmacia", borraRep.text.slice(0, 200));
+  const verAdj = await api(intruso.jwt, "GET", "adjuntos?select=id");
+  check(verAdj.status === 200 && Array.isArray(verAdj.data) && verAdj.data.length === 0, "usuario sin rol no ve ningún archivo", verAdj.text.slice(0, 200));
 } catch (e) {
   fail++; console.log("  ✘ ERROR:", e.message);
 } finally {

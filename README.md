@@ -68,6 +68,10 @@ La sesión se queda guardada.
 - **Javi / Farmacia** → pestaña *Partes de trabajo*: filtra por fechas y repartidor. **Copiar para Excel** copia
   la tabla para pegarla en una hoja.
 
+- **Archivos:** al asignar o editar un viaje, cada sitio de descarga tiene **📎 Adjuntar archivo** (PDF, fotos, Excel…,
+  máx. 5 MB cada uno; las fotos grandes se reducen solas). El repartidor los ve y los abre desde su parte.
+  Se guardan en la base de datos de Neon (tabla `adjuntos`) y se borran al borrar el viaje.
+
 Las pantallas se actualizan solas cada 20 segundos y al volver a abrir la app.
 
 ## Mantenimiento
