@@ -39,6 +39,9 @@ create table if not exists public.tareas (
   creado       timestamptz not null default now()
 );
 
+-- "Qué se ha hecho": lo rellena el repartidor al acabar la tarea
+alter table public.tareas add column if not exists notas text not null default '';
+
 create index if not exists viajes_fecha_idx on public.viajes (fecha);
 create index if not exists tareas_fecha_idx on public.tareas (fecha);
 
@@ -158,6 +161,14 @@ create table if not exists public.adjuntos (
 );
 create index if not exists adjuntos_viaje_idx on public.adjuntos (viaje_id);
 
+-- Los adjuntos pueden ser de un viaje o de una tarea (fotos de lo hecho)
+alter table public.adjuntos alter column viaje_id drop not null;
+alter table public.adjuntos add column if not exists tarea_id uuid references public.tareas(id) on delete cascade;
+create index if not exists adjuntos_tarea_idx on public.adjuntos (tarea_id);
+do $$ begin
+  alter table public.adjuntos add constraint adjuntos_de_viaje_o_tarea check ((viaje_id is null) <> (tarea_id is null));
+exception when duplicate_object then null; end $$;
+
 grant select, insert, update, delete on public.adjuntos to authenticated;
 do $$ begin
   revoke all on public.adjuntos from anonymous;
@@ -172,13 +183,14 @@ drop policy if exists "borrar adjuntos" on public.adjuntos;
 create policy "leer adjuntos" on public.adjuntos
   for select to authenticated using (public.mi_rol() is not null);
 
--- Farmacia/Javi/admin adjuntan a cualquier viaje; un repartidor solo a los suyos
+-- Farmacia/Javi/admin adjuntan a cualquier viaje o tarea; un repartidor solo a los suyos
 create policy "crear adjuntos" on public.adjuntos
   for insert to authenticated with check (
     public.mi_rol() in ('admin','farmacia')
     or (public.mi_rol() = 'repartidor'
         and subido_por = public.mi_nombre()
-        and exists (select 1 from public.viajes v where v.id = viaje_id and v.repartidor = public.mi_nombre()))
+        and (exists (select 1 from public.viajes v where v.id = viaje_id and v.repartidor = public.mi_nombre())
+          or exists (select 1 from public.tareas t where t.id = tarea_id and t.repartidor = public.mi_nombre())))
   );
 
 -- Solo se cambia la posición (al editar el viaje): farmacia/Javi/admin

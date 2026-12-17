@@ -16,7 +16,7 @@ const ls = { get(k){ try { return localStorage.getItem(k); } catch { return null
 
 let perfil = null, role = null, canWrite = false, miRep = null, REPS = [];
 let perfilReal = null, vistaComo = false, PERFILES = [];
-const S = { parteV: [], parteT: [], miV: [], miT: [], adj: {} };
+const S = { parteV: [], parteT: [], miV: [], miT: [], adj: {}, adjT: {} };
 
 function status(msg, ms = 2500) {
   const el = $("status"); el.textContent = msg; el.style.display = "block";
@@ -62,8 +62,10 @@ async function refrescar() {
   if (verMi) tareas.push(leer("viajes", f, f, miRep), leer("tareas", f, f, miRep));
   const r = await Promise.all(tareas);
   const ids = [...new Set([...(r[0] || []), ...(r[2] || [])].map(v => v.id))];
-  const adj = await leerAdjuntos(ids);
+  const idsT = [...new Set([...(r[1] || []), ...(r[3] || [])].map(t => t.id))];
+  const [adj, adjT] = await Promise.all([leerAdjuntos(ids), leerAdjuntos(idsT, "tarea_id")]);
   if (adj) S.adj = adj;
+  if (adjT) S.adjT = adjT;
   if (r[0]) { S.parteV = r[0]; updateLugares(r[0]); }
   if (r[1]) S.parteT = r[1];
   renderParte();
@@ -81,15 +83,23 @@ const fmtTam = (b) => b >= 1048576 ? (b / 1048576).toFixed(1).replace(".", ",") 
 const iconoAdj = (t) => /^image\//.test(t) ? "🖼️" : /pdf/.test(t) ? "📄" : /sheet|excel|csv/.test(t) ? "📊" : /word|document/.test(t) ? "📝" : "📎";
 
 // Metadatos (sin el contenido) de los adjuntos de una lista de viajes: { viaje_id: [..] }
-async function leerAdjuntos(ids) {
+async function leerAdjuntos(ids, campo = "viaje_id") {
   const out = {};
+  const cols = campo === "viaje_id" ? COLS_ADJ : "id,tarea_id,nombre,tipo,tamano,subido_por,creado";
   for (let i = 0; i < ids.length; i += 80) {
-    const { data, error } = await sb.from("adjuntos").select(COLS_ADJ).in("viaje_id", ids.slice(i, i + 80));
+    const { data, error } = await sb.from("adjuntos").select(cols).in(campo, ids.slice(i, i + 80));
     if (error) return null;
-    for (const a of data || []) (out[a.viaje_id] ||= []).push(a);
+    for (const a of data || []) (out[a[campo]] ||= []).push(a);
   }
-  for (const k in out) out[k].sort((a, b) => a.destino - b.destino || a.nombre.localeCompare(b.nombre));
+  for (const k in out) out[k].sort((a, b) => (a.destino ?? 0) - (b.destino ?? 0) || String(a.creado || "").localeCompare(String(b.creado || "")) || a.nombre.localeCompare(b.nombre));
   return out;
+}
+// Fotos/archivos de una tarea. borrables: muestra ✕ en los que este usuario puede quitar
+function chipsTarea(tareaId, borrables) {
+  const lista = S.adjT[tareaId] || [];
+  if (!lista.length) return "";
+  const puede = (a) => borrables && !vistaComo && (role === "admin" || role === "farmacia" || a.subido_por === perfil?.nombre);
+  return `<div class="adj-list">${lista.map(a => `<span class="adj-wrap"><button class="adj" data-adj="${esc(a.id)}" title="Abrir ${esc(a.nombre)}">${iconoAdj(a.tipo)} <span>${esc(a.nombre)}</span> <small>${fmtTam(a.tamano)}</small></button>${puede(a) ? `<button class="adj-x" data-borrar-adj="${esc(a.id)}" title="Quitar">✕</button>` : ""}</span>`).join("")}</div>`;
 }
 function chipsAdjuntos(viajeId, destino) {
   const lista = (S.adj[viajeId] || []).filter(a => a.destino === destino);
@@ -113,6 +123,13 @@ document.addEventListener("click", async (e) => {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch { status("No se ha podido abrir el archivo.", 3500); }
   finally { b.innerHTML = txt; delete b.dataset.cargando; }
+});
+// Quitar un adjunto de una tarea (pide confirmación con un segundo clic)
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-borrar-adj]"); if (!b) return;
+  e.preventDefault();
+  if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "¿Quitar?"; setTimeout(() => { b.dataset.armed = ""; b.textContent = "✕"; }, 3000); return; }
+  try { await borrar("adjuntos", b.dataset.borrarAdj); status("Archivo quitado."); } catch {}
 });
 // Prepara un archivo para subir: reduce fotos grandes y lo pasa a base64
 async function prepararArchivo(file) {
@@ -389,8 +406,8 @@ function renderParte() {
               </tr>`).join(""); }).join("")}
           </table></div>` : ""}
           ${t.length ? `<div class="tbl-wrap" style="margin-top:12px"><table>
-            <tr><th>Otra tarea</th><th>Mandada por</th><th>Inicio</th><th>Fin</th>${puedeEditar ? "<th></th>" : ""}</tr>
-            ${t.map(x => `<tr><td>${esc(x.descripcion)}</td><td>${esc(x.mandado_por || "—")}</td><td>${esc(x.hora_inicio || "—")}</td><td>${esc(x.hora_fin || (x.hora_inicio ? "en curso" : "pendiente"))}</td>${puedeEditar ? `<td><button class="btn ghost small" data-del-tarea="${esc(x.id)}" style="color:var(--danger)">Borrar</button></td>` : ""}</tr>`).join("")}
+            <tr><th>Otra tarea</th><th>Qué se ha hecho</th><th>Mandada por</th><th>Inicio</th><th>Fin</th>${puedeEditar ? "<th></th>" : ""}</tr>
+            ${t.map(x => `<tr><td>${esc(x.descripcion)}</td><td><div style="white-space:pre-wrap">${esc(x.notas || "")}</div>${chipsTarea(x.id, false)}${!x.notas && !(S.adjT[x.id] || []).length ? '<span class="muted">—</span>' : ""}</td><td>${esc(x.mandado_por || "—")}</td><td>${esc(x.hora_inicio || "—")}</td><td>${esc(x.hora_fin || (x.hora_inicio ? "en curso" : "pendiente"))}</td>${puedeEditar ? `<td><button class="btn ghost small" data-del-tarea="${esc(x.id)}" style="color:var(--danger)">Borrar</button></td>` : ""}</tr>`).join("")}
           </table></div>` : ""}
         </div>`;
       }).join("")}</div>`).join("");
@@ -415,7 +432,7 @@ $("btn-copy").onclick = async () => {
   [...S.parteV].sort((a, b) => (a.fecha + a.repartidor + (a.hora_carga||"")).localeCompare(b.fecha + b.repartidor + (b.hora_carga||""))).forEach(v =>
     (v.destinos || []).forEach(d => lines.push([v.fecha, v.repartidor, "Viaje", v.origen, d.lugar, d.articulos, v.hora_carga, d.hora_descarga, v.asignado_por].map(clean).join("\t"))));
   [...S.parteT].sort((a, b) => (a.fecha + a.repartidor + (a.hora_inicio||"")).localeCompare(b.fecha + b.repartidor + (b.hora_inicio||""))).forEach(t =>
-    lines.push([t.fecha, t.repartidor, "Otra tarea", t.descripcion, "", "", t.hora_inicio, t.hora_fin, t.mandado_por].map(clean).join("\t")));
+    lines.push([t.fecha, t.repartidor, "Otra tarea", t.descripcion, "", t.notas ? "Hecho: " + t.notas : "", t.hora_inicio, t.hora_fin, t.mandado_por].map(clean).join("\t")));
   try { await navigator.clipboard.writeText(lines.join("\n")); status("Copiado. Pégalo en Excel."); }
   catch { status("No se ha podido copiar."); }
 };
@@ -528,6 +545,14 @@ function renderMiTareas() {
           <div><label>Inicio</label><div class="timefield"><input type="time" data-act="ini" value="${esc(t.hora_inicio || "")}"><button class="btn sec small" data-act="ini-now">Ahora</button></div></div>
           <div><label>Fin</label><div class="timefield"><input type="time" data-act="fin" value="${esc(t.hora_fin || "")}"><button class="btn sec small" data-act="fin-now">Ahora</button></div></div>
         </div>
+        <div style="grid-column:1/-1">
+          <label>Qué se ha hecho</label>
+          <textarea data-act="notas" rows="2" placeholder="Ej.: limpiado parking y entrada; falta la zona de silos">${esc(t.notas || "")}</textarea>
+          <div class="task-files">
+            <label class="btn ghost small d-adj-btn">📷 Añadir foto o archivo<input type="file" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" data-act="foto" hidden></label>
+            ${chipsTarea(t.id, true)}
+          </div>
+        </div>
       </div>`).join("");
   });
 }
@@ -543,7 +568,40 @@ $("mi-tareas").addEventListener("click", async (e) => {
     }
   } catch {}
 });
+// "Qué se ha hecho": se guarda solo, 1,5 s después de dejar de escribir
+const notasTimers = {};
+$("mi-tareas").addEventListener("input", (e) => {
+  const ta = e.target.closest("textarea[data-act=notas]"); if (!ta || vistaComo) return;
+  const id = ta.closest("[data-id]").dataset.id;
+  clearTimeout(notasTimers[id]);
+  notasTimers[id] = setTimeout(async () => {
+    try { await guardar(sb.from("tareas").update({ notas: ta.value.trim() }).eq("id", id), "id"); status("Guardado."); } catch {}
+  }, 1500);
+});
 $("mi-tareas").addEventListener("change", async (e) => {
+  const ta = e.target.closest("textarea[data-act=notas]");
+  if (ta) clearTimeout(notasTimers[ta.closest("[data-id]").dataset.id]);
+  if (ta) {
+    const id = ta.closest("[data-id]").dataset.id;
+    try { await guardar(sb.from("tareas").update({ notas: ta.value.trim() }).eq("id", id), "id"); status("Guardado."); } catch {}
+    return;
+  }
+  const fi = e.target.closest("input[data-act=foto]");
+  if (fi) {
+    const id = fi.closest("[data-id]").dataset.id, files = [...fi.files]; fi.value = "";
+    if (bloqueoVista()) return;
+    let ok = 0;
+    for (let i = 0; i < files.length; i++) {
+      try {
+        const f = await prepararArchivo(files[i]);
+        status(`Subiendo ${i + 1} de ${files.length}…`, 0);
+        await guardar(sb.from("adjuntos").insert({ ...f, tarea_id: id, subido_por: perfil.nombre }), "id");
+        ok++;
+      } catch (err) { status(err?.message && !/permiso|conexión/.test(err.message) ? err.message : "No se ha podido subir el archivo.", 5000); }
+    }
+    if (ok) status(ok === 1 ? "Archivo añadido." : `${ok} archivos añadidos.`);
+    return;
+  }
   const inp = e.target.closest("input[data-act]"); if (!inp) return;
   const id = inp.closest("[data-id]").dataset.id;
   try {

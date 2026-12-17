@@ -72,6 +72,9 @@ La sesión se queda guardada.
   máx. 5 MB cada uno; las fotos grandes se reducen solas). El repartidor los ve y los abre desde su parte.
   Se guardan en la base de datos de Neon (tabla `adjuntos`) y se borran al borrar el viaje.
 
+- **Qué se ha hecho:** en cada otra tarea, el repartidor puede escribir lo que ha hecho (p. ej. qué zonas ha limpiado)
+  y añadir fotos o archivos. Se guarda solo mientras escribe. Javi y Farmacia lo ven en *Partes de trabajo*.
+
 Las pantallas se actualizan solas cada 20 segundos y al volver a abrir la app.
 
 ## Mantenimiento

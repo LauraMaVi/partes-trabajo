@@ -11,6 +11,7 @@ const ORIGIN = process.env.E2E_ORIGIN || "http://localhost:5173";
 const RUN = Date.now().toString(36);
 const DOMINIO = "partes.premierpigs.com";
 const REP = `E2E Repartidor ${RUN}`;
+const OTRO = `E2E Otro ${RUN}`;
 
 let ok = 0, fail = 0;
 const check = (cond, msg, extra = "") => { if (cond) { ok++; console.log("  ✔", msg); } else { fail++; console.log("  ✘", msg, extra); } };
@@ -119,6 +120,21 @@ try {
   check(Array.isArray(borraRep.data) && borraRep.data.length === 0, "el repartidor NO puede borrar un archivo de farmacia", borraRep.text.slice(0, 200));
   const verAdj = await api(intruso.jwt, "GET", "adjuntos?select=id");
   check(verAdj.status === 200 && Array.isArray(verAdj.data) && verAdj.data.length === 0, "usuario sin rol no ve ningún archivo", verAdj.text.slice(0, 200));
+
+  console.log("5. Qué se ha hecho y fotos en las tareas");
+  const tarea = t.data?.[0];
+  const n = await api(rep.jwt, "PATCH", `tareas?id=eq.${tarea?.id}&select=notas`, { notas: "Limpiado parking y entrada; falta silos" });
+  check(n.status === 200 && n.data?.[0]?.notas?.startsWith("Limpiado"), "el repartidor escribe qué ha hecho", n.text.slice(0, 200) + (/notas/.test(n.text) && n.status >= 400 ? " -> ejecuta npm run db:setup y neon data-api refresh-schema" : ""));
+  const f1 = await api(rep.jwt, "POST", "adjuntos?select=id", { tarea_id: tarea?.id, nombre: "parking.jpg", tipo: "image/jpeg", tamano: 3, datos: "QUJD", subido_por: REP });
+  check(f1.status === 201, "el repartidor añade una foto a su tarea", `HTTP ${f1.status} ${f1.text.slice(0, 200)}`);
+  const otra = await api(farm.jwt, "POST", "tareas?select=id", { repartidor: OTRO, descripcion: "Tarea de otro", mandado_por: "E2E Farmacia" });
+  const f2 = await api(rep.jwt, "POST", "adjuntos?select=id", { tarea_id: otra.data?.[0]?.id, nombre: "x.jpg", tipo: "image/jpeg", tamano: 3, datos: "QUJD", subido_por: REP });
+  check(f2.status >= 400, "el repartidor NO puede añadir fotos a la tarea de otro", `HTTP ${f2.status}`);
+  const vf = await api(farm.jwt, "GET", `tareas?select=notas&id=eq.${tarea?.id}`);
+  const vfa = await api(farm.jwt, "GET", `adjuntos?select=id&tarea_id=eq.${tarea?.id}`);
+  check(vf.data?.[0]?.notas?.startsWith("Limpiado") && vfa.data?.length === 1, "farmacia/Javi ven lo hecho y la foto", vf.text.slice(0, 120) + " " + vfa.text.slice(0, 120));
+  const qf = await api(rep.jwt, "DELETE", `adjuntos?id=eq.${f1.data?.[0]?.id}&select=id`);
+  check(qf.status < 300 && qf.data?.length === 1, "el repartidor puede quitar su propia foto", qf.text.slice(0, 200));
 } catch (e) {
   fail++; console.log("  ✘ ERROR:", e.message);
 } finally {
@@ -126,7 +142,7 @@ try {
   try {
     if (conectado) {
       await db.query("delete from public.viajes where repartidor = $1", [REP]);
-      await db.query("delete from public.tareas where repartidor = $1", [REP]);
+      await db.query("delete from public.tareas where repartidor = $1 or repartidor = $2", [REP, OTRO]);
       await db.query("delete from public.perfiles where usuario like $1", [`e2e-%-${RUN}`]);
       try { await db.query(`delete from neon_auth."user" where email like $1`, [`e2e-%-${RUN}@${DOMINIO}`]); }
       catch (e) { console.log("  (aviso) no se pudieron borrar los usuarios de prueba de Neon Auth:", e.message); }
