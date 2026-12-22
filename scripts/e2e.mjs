@@ -118,6 +118,11 @@ try {
   check(baja.data?.[0]?.datos === pequeno, "el repartidor descarga el archivo intacto");
   const borraRep = await api(rep.jwt, "DELETE", `adjuntos?id=eq.${a1.data?.[0]?.id}`);
   check(Array.isArray(borraRep.data) && borraRep.data.length === 0, "el repartidor NO puede borrar un archivo de farmacia", borraRep.text.slice(0, 200));
+  const fd = await api(rep.jwt, "POST", "adjuntos?select=id", { viaje_id: viaje?.id, destino: 0, nombre: "descarga.jpg", tipo: "image/jpeg", tamano: 3, datos: "QUJD", subido_por: REP });
+  check(fd.status === 201, "el repartidor añade una foto a un sitio de descarga de su viaje", `HTTP ${fd.status} ${fd.text.slice(0, 200)}`);
+  const viajeOtro = await api(farm.jwt, "POST", "viajes?select=id", { repartidor: OTRO, origen: "Fábrica Alamús", destinos: [{ lugar: "Granja X" }], asignado_por: "E2E Farmacia" });
+  const fo = await api(rep.jwt, "POST", "adjuntos?select=id", { viaje_id: viajeOtro.data?.[0]?.id, destino: 0, nombre: "x.jpg", tipo: "image/jpeg", tamano: 3, datos: "QUJD", subido_por: REP });
+  check(fo.status >= 400, "el repartidor NO puede añadir fotos al viaje de otro", `HTTP ${fo.status}`);
   const verAdj = await api(intruso.jwt, "GET", "adjuntos?select=id");
   check(verAdj.status === 200 && Array.isArray(verAdj.data) && verAdj.data.length === 0, "usuario sin rol no ve ningún archivo", verAdj.text.slice(0, 200));
 
@@ -141,7 +146,7 @@ try {
   // Limpieza
   try {
     if (conectado) {
-      await db.query("delete from public.viajes where repartidor = $1", [REP]);
+      await db.query("delete from public.viajes where repartidor = $1 or repartidor = $2", [REP, OTRO]);
       await db.query("delete from public.tareas where repartidor = $1 or repartidor = $2", [REP, OTRO]);
       await db.query("delete from public.perfiles where usuario like $1", [`e2e-%-${RUN}`]);
       try { await db.query(`delete from neon_auth."user" where email like $1`, [`e2e-%-${RUN}@${DOMINIO}`]); }

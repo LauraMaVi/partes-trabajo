@@ -101,10 +101,12 @@ function chipsTarea(tareaId, borrables) {
   const puede = (a) => borrables && !vistaComo && (role === "admin" || role === "farmacia" || a.subido_por === perfil?.nombre);
   return `<div class="adj-list">${lista.map(a => `<span class="adj-wrap"><button class="adj" data-adj="${esc(a.id)}" title="Abrir ${esc(a.nombre)}">${iconoAdj(a.tipo)} <span>${esc(a.nombre)}</span> <small>${fmtTam(a.tamano)}</small></button>${puede(a) ? `<button class="adj-x" data-borrar-adj="${esc(a.id)}" title="Quitar">✕</button>` : ""}</span>`).join("")}</div>`;
 }
-function chipsAdjuntos(viajeId, destino) {
+// Archivos de un sitio de descarga. borrables: muestra ✕ en los que este usuario puede quitar
+function chipsAdjuntos(viajeId, destino, borrables = false) {
   const lista = (S.adj[viajeId] || []).filter(a => a.destino === destino);
   if (!lista.length) return "";
-  return `<div class="adj-list">${lista.map(a => `<button class="adj" data-adj="${esc(a.id)}" title="Abrir ${esc(a.nombre)}">${iconoAdj(a.tipo)} <span>${esc(a.nombre)}</span> <small>${fmtTam(a.tamano)}</small></button>`).join("")}</div>`;
+  const puede = (a) => borrables && !vistaComo && (role === "admin" || role === "farmacia" || a.subido_por === perfil?.nombre);
+  return `<div class="adj-list">${lista.map(a => `<span class="adj-wrap"><button class="adj" data-adj="${esc(a.id)}" title="Abrir ${esc(a.nombre)}${a.subido_por ? " · subido por " + esc(a.subido_por) : ""}">${iconoAdj(a.tipo)} <span>${esc(a.nombre)}</span> <small>${fmtTam(a.tamano)}</small></button>${puede(a) ? `<button class="adj-x" data-borrar-adj="${esc(a.id)}" title="Quitar">✕</button>` : ""}</span>`).join("")}</div>`;
 }
 // Abrir / descargar un adjunto
 document.addEventListener("click", async (e) => {
@@ -474,7 +476,8 @@ function renderMiViajes() {
         <div class="row" style="margin-bottom:6px"><div style="flex:0 1 260px"><label>Hora de carga</label>
           <div class="timefield"><input type="time" data-act="carga" value="${esc(v.hora_carga || "")}"><button class="btn sec small" data-act="carga-now">Ahora</button></div></div></div>
         ${(v.destinos || []).map((d, i) => `
-          <div class="dest"><div><div class="what">${i + 1}. ${esc(d.lugar)}</div>${d.articulos ? `<div class="arts">${esc(d.articulos)}</div>` : ""}${chipsAdjuntos(v.id, i)}</div>
+          <div class="dest"><div><div class="what">${i + 1}. ${esc(d.lugar)}</div>${d.articulos ? `<div class="arts">${esc(d.articulos)}</div>` : ""}
+            <div class="task-files">${chipsAdjuntos(v.id, i, true)}<label class="btn ghost small d-adj-btn">📷 Añadir foto<input type="file" multiple accept="image/*,application/pdf" data-act="foto-dest" data-i="${i}" hidden></label></div></div>
             <div><label>Hora descarga</label><div class="timefield"><input type="time" data-act="desc" data-i="${i}" value="${esc(d.hora_descarga || "")}"><button class="btn sec small" data-act="desc-now" data-i="${i}">Ahora</button></div></div></div>`).join("")}
         <div style="margin-top:8px"><button class="btn ghost small" data-act="show-add">+ Añadir otro sitio de descarga</button>
           ${propio ? `<button class="btn ghost small" data-act="del" style="color:var(--danger)">Borrar viaje</button>` : ""}</div>
@@ -509,6 +512,23 @@ $("mi-viajes").addEventListener("click", async (e) => {
   } catch {}
 });
 $("mi-viajes").addEventListener("change", async (e) => {
+  // Fotos de un sitio de descarga (las sube el repartidor)
+  const fi = e.target.closest("input[data-act=foto-dest]");
+  if (fi) {
+    const viajeId = fi.closest("[data-id]").dataset.id, destino = +fi.dataset.i, files = [...fi.files]; fi.value = "";
+    if (bloqueoVista()) return;
+    let ok = 0;
+    for (let i = 0; i < files.length; i++) {
+      try {
+        const f = await prepararArchivo(files[i]);
+        status(`Subiendo ${i + 1} de ${files.length}…`, 0);
+        await guardar(sb.from("adjuntos").insert({ ...f, viaje_id: viajeId, destino, subido_por: perfil.nombre }), "id");
+        ok++;
+      } catch (err) { status(err?.message && !/permiso|conexión/.test(err.message) ? err.message : "No se ha podido subir la foto.", 5000); }
+    }
+    if (ok) status(ok === 1 ? "Foto añadida." : `${ok} fotos añadidas.`);
+    return;
+  }
   const inp = e.target.closest("input[data-act]"); if (!inp) return;
   const v = S.miV.find(x => x.id === inp.closest("[data-id]").dataset.id); if (!v) return;
   try {

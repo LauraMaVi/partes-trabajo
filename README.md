@@ -71,6 +71,8 @@ La sesión se queda guardada.
 - **Archivos:** al asignar o editar un viaje, cada sitio de descarga tiene **📎 Adjuntar archivo** (PDF, fotos, Excel…,
   máx. 5 MB cada uno; las fotos grandes se reducen solas). El repartidor los ve y los abre desde su parte.
   Se guardan en la base de datos de Neon (tabla `adjuntos`) y se borran al borrar el viaje.
+- **Fotos del repartidor en cada descarga:** en *Mi parte*, cada sitio de descarga tiene **📷 Añadir foto**
+  (p. ej. el albarán firmado o el material descargado). Javi y Farmacia las ven en *Partes de trabajo*.
 
 - **Qué se ha hecho:** en cada otra tarea, el repartidor puede escribir lo que ha hecho (p. ej. qué zonas ha limpiado)
   y añadir fotos o archivos. Se guarda solo mientras escribe. Javi y Farmacia lo ven en *Partes de trabajo*.
